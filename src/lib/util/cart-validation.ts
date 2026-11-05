@@ -1,6 +1,14 @@
 import { HttpTypes } from "@medusajs/types"
 
-const ENROLLMENT_SKUS = ["WNSTART", "WNSTARTSAPPHIRE", "WNSTARTEMERALD", "WNSTARTCAPS"]
+// Mantener en sincronía con los paquetes de inscripción publicados en Medusa:
+// un SKU que falte aquí bloquea el registro aunque el carrito traiga el paquete.
+const ENROLLMENT_SKUS = [
+  "WNSTART",
+  "WNSTARTSAPPHIRE",
+  "WNSTARTEMERALD",
+  "WNSTARTCAPS",
+  "WNSTARTSPECIAL",
+]
 
 export function hasRequiredRegistrationProduct(cart: HttpTypes.StoreCart | null): boolean {
   if (!cart || !cart.items || cart.items.length === 0) {
