@@ -22,8 +22,40 @@ Ese documento es el que se le pasa a comercial. Lo de abajo es la referencia té
 | `gate_rank_source` | `current` / `lifetime` / `monthly` | `current` | Cuál de los tres rangos se evalúa |
 
 Los booleanos aceptan `true`/`false`, `1`/`0`, `si`/`no`, `on`/`off`, como string o
-como booleano real. Una llave `gate_*` no reconocida dispara un `console.warn` en vez
-de fallar en silencio.
+como booleano real.
+
+### Tolerancia a dedazos de formato
+
+El admin de Medusa deja escribir la llave a mano, así que el parser la canoniza antes
+de leerla: pasa a minúsculas, convierte espacios y guiones en `_` y colapsa los `_`
+repetidos. Estas tres son la misma llave:
+
+```
+gate_min_days_inactive
+gate _ min _ days _ inactive
+Gate-Min-Days-Inactive
+```
+
+Esto viene de un incidente real: alguien guardó `gate _ min _ days _ inactive: 36` en
+Activación 100 y el bloqueo quedó apagado sin que nadie se enterara. El parser viejo
+ignoraba la llave y su `console.warn` tampoco disparaba, porque filtraba por
+`startsWith("gate_")` y la llave rota empieza con `gate ` (gate + espacio).
+
+**La tolerancia es solo de formato, no de ortografía.** `gate_min_dias_inactivo` sigue
+siendo una llave desconocida: se ignora y avisa.
+
+### Avisos en consola
+
+| Situación | Aviso |
+| --- | --- |
+| Llave con espacios, guiones o mayúsculas | Se interpreta igual, pero avisa para que la corrijan |
+| Misma llave escrita dos veces | Gana la correcta, se ignora la otra y avisa |
+| Llave `gate_*` que no existe | Se ignora y avisa |
+| `gate_rank_source` con valor inválido | Cae a `current` y avisa |
+| `gate_rank_source` sin `gate_min_rank` | El gate de rango está apagado; avisa que falta el mínimo |
+
+El último caso también salió del incidente: `gate_rank_source` por sí sola no enciende
+nada, el bloqueo por rango solo existe cuando hay `gate_min_rank`.
 
 ## Dónde vive
 

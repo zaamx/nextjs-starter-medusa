@@ -31,6 +31,10 @@ export const GATE_METADATA_KEYS = [
   "gate_rank_source",
 ] as const
 
+type GateMetadataKey = (typeof GATE_METADATA_KEYS)[number]
+
+const GATE_KEY_SET: Set<string> = new Set(GATE_METADATA_KEYS)
+
 /** De cuál de los tres rangos del perfil se lee el nivel. */
 export type RankSource = "current" | "lifetime" | "monthly"
 
@@ -81,18 +85,87 @@ function toNumber(raw: unknown, fallback: number): number {
 }
 
 /**
- * Avisa en consola cuando la metadata trae una llave `gate_*` que no existe,
- * para que un typo en el admin no apague un bloqueo en silencio.
+ * Lleva una llave de metadata a su forma canónica: minúsculas, espacios y
+ * guiones convertidos en `_`, y los `_` repetidos colapsados.
+ *
+ * Existe porque el admin de Medusa deja escribir la llave a mano y un dedazo
+ * como `gate _ min _ days _ inactive` apagaba el bloqueo en silencio.
  */
-function warnOnUnknownGateKeys(
+export function canonicalizeGateKey(key: string): string {
+  return key
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^_+|_+$/g, "")
+}
+
+/**
+ * Devuelve la metadata con las llaves `gate_*` canonizadas y avisa en consola de
+ * todo lo que no cuadre. Una llave escrita exactamente bien siempre le gana a
+ * una variante con dedazos.
+ */
+export function normalizeGateMetadata(
   metadata: Record<string, unknown>,
   productLabel: string
-) {
-  const unknown = Object.keys(metadata).filter(
-    (key) =>
-      key.toLowerCase().startsWith("gate_") &&
-      !GATE_METADATA_KEYS.includes(key as (typeof GATE_METADATA_KEYS)[number])
-  )
+): Record<string, unknown> {
+  const normalized: Record<string, unknown> = {}
+  const exact = new Set<string>()
+  const repaired: string[] = []
+  const shadowed: string[] = []
+  const unknown: string[] = []
+
+  // Primera pasada: las llaves correctas mandan.
+  for (const [rawKey, value] of Object.entries(metadata)) {
+    if (GATE_KEY_SET.has(rawKey)) {
+      normalized[rawKey] = value
+      exact.add(rawKey)
+    }
+  }
+
+  // Segunda pasada: el resto, canonizando lo que se parezca a un gate.
+  for (const [rawKey, value] of Object.entries(metadata)) {
+    if (exact.has(rawKey)) {
+      continue
+    }
+
+    const key = canonicalizeGateKey(rawKey)
+
+    if (GATE_KEY_SET.has(key)) {
+      if (exact.has(key)) {
+        shadowed.push(`"${rawKey}" (ya existe "${key}")`)
+      } else if (key in normalized) {
+        shadowed.push(`"${rawKey}" (duplicada de "${key}")`)
+      } else {
+        normalized[key] = value
+        repaired.push(`"${rawKey}" → "${key}"`)
+      }
+      continue
+    }
+
+    if (key.startsWith("gate_") || key === "gate") {
+      unknown.push(`"${rawKey}"`)
+      continue
+    }
+
+    normalized[rawKey] = value
+  }
+
+  if (repaired.length > 0) {
+    console.warn(
+      `[product-gates] Llaves gate_* mal escritas en "${productLabel}", se interpretaron de todos modos: ${repaired.join(
+        ", "
+      )}. Corrígelas en el admin para evitar sorpresas.`
+    )
+  }
+
+  if (shadowed.length > 0) {
+    console.warn(
+      `[product-gates] Llaves gate_* repetidas en "${productLabel}", se ignoraron: ${shadowed.join(
+        ", "
+      )}.`
+    )
+  }
 
   if (unknown.length > 0) {
     console.warn(
@@ -101,6 +174,8 @@ function warnOnUnknownGateKeys(
       )}. Llaves válidas: ${GATE_METADATA_KEYS.join(", ")}`
     )
   }
+
+  return normalized
 }
 
 function toRankLabel(raw: unknown): string | null {
@@ -111,19 +186,34 @@ function toRankLabel(raw: unknown): string | null {
   return label === "" ? null : label
 }
 
-function toRankSource(raw: unknown): RankSource {
-  const normalized = String(raw ?? "").trim().toLowerCase()
-  return RANK_SOURCES.includes(normalized as RankSource)
-    ? (normalized as RankSource)
-    : "current"
+function toRankSource(raw: unknown, productLabel: string): RankSource {
+  if (raw === undefined || raw === null || String(raw).trim() === "") {
+    return "current"
+  }
+
+  const normalized = String(raw).trim().toLowerCase()
+
+  if (RANK_SOURCES.includes(normalized as RankSource)) {
+    return normalized as RankSource
+  }
+
+  console.warn(
+    `[product-gates] gate_rank_source inválido en "${productLabel}": "${raw}". Valores válidos: ${RANK_SOURCES.join(
+      ", "
+    )}. Se usa "current".`
+  )
+
+  return "current"
 }
 
 export function getProductGateConfig(
   product: HttpTypes.StoreProduct
 ): ProductGateConfig {
-  const metadata = (product.metadata ?? {}) as Record<string, unknown>
-
-  warnOnUnknownGateKeys(metadata, product.handle ?? product.id ?? "producto")
+  const productLabel = product.handle ?? product.id ?? "producto"
+  const metadata = normalizeGateMetadata(
+    (product.metadata ?? {}) as Record<string, unknown>,
+    productLabel
+  )
 
   const matchesDefaultActiveSku = !!product.variants?.some((variant) =>
     DEFAULT_ACTIVE_MEMBERS_ONLY_SKUS.includes((variant.sku ?? "").toUpperCase())
@@ -131,6 +221,16 @@ export function getProductGateConfig(
   const matchesDefaultReactivationHandle = DEFAULT_REACTIVATION_ONLY_HANDLES.includes(
     product.handle ?? ""
   )
+
+  const minRank = toRankLabel(metadata.gate_min_rank)
+
+  // gate_rank_source sin gate_min_rank no enciende nada: el gate de rango solo
+  // existe cuando hay un mínimo configurado.
+  if (!minRank && metadata.gate_rank_source !== undefined) {
+    console.warn(
+      `[product-gates] "${productLabel}" trae gate_rank_source pero no gate_min_rank: el bloqueo por rango está apagado. Agrega gate_min_rank para encenderlo.`
+    )
+  }
 
   return {
     activeMembersOnly: toBoolean(
@@ -143,7 +243,7 @@ export function getProductGateConfig(
     ),
     minDaysInactive: Math.max(0, toNumber(metadata.gate_min_days_inactive, 0)),
     requireEverQualified: toBoolean(metadata.gate_require_ever_qualified, false),
-    minRank: toRankLabel(metadata.gate_min_rank),
-    rankSource: toRankSource(metadata.gate_rank_source),
+    minRank,
+    rankSource: toRankSource(metadata.gate_rank_source, productLabel),
   }
 }
