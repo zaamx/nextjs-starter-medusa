@@ -30,27 +30,31 @@ const RANK_FIELD_BY_SOURCE: Record<RankSource, string> = {
 }
 
 /**
- * Resuelve el rango mínimo escrito en la metadata contra el catálogo netme_ranks.
- * Acepta un nivel ("3") o un nombre ("Esmeralda", sin distinguir mayúsculas).
- * Devuelve 0 cuando no se puede resolver, que equivale a gate apagado.
+ * Resuelve un límite de rango escrito en la metadata contra el catálogo
+ * netme_ranks. Acepta un nivel ("3") o un nombre ("Esmeralda", sin distinguir
+ * mayúsculas). Devuelve 0 cuando no se puede resolver, que equivale a apagado.
  */
-function resolveMinLevel(minRank: string | null, ranks: NetmeRank[]): number {
-  if (!minRank) {
+function resolveRankLevel(
+  rankLabel: string | null,
+  ranks: NetmeRank[],
+  keyName: string
+): number {
+  if (!rankLabel) {
     return 0
   }
 
-  const asNumber = Number(minRank)
+  const asNumber = Number(rankLabel)
   if (Number.isFinite(asNumber) && asNumber > 0) {
     return asNumber
   }
 
   const match = ranks.find(
-    (rank) => rank.name.trim().toLowerCase() === minRank.trim().toLowerCase()
+    (rank) => rank.name.trim().toLowerCase() === rankLabel.trim().toLowerCase()
   )
 
   if (!match) {
     console.warn(
-      `[rank-gate] No existe el rango "${minRank}" en netme_ranks. Rangos válidos: ${ranks
+      `[rank-gate] No existe el rango "${rankLabel}" en ${keyName}. Rangos válidos: ${ranks
         .map((r) => r.name)
         .join(", ")}. El bloqueo queda apagado.`
     )
@@ -72,13 +76,17 @@ function levelOfRankName(rankName: string | null, ranks: NetmeRank[]): number {
 }
 
 /**
- * Bloquea la compra a los socios que no alcancen cierto rango.
+ * Bloquea la compra según el rango del socio.
  *
- * Se enciende con `gate_min_rank` en la metadata del producto y se afina con
- * `gate_rank_source` (current por defecto: el rango del periodo vigente).
+ * Se enciende con `gate_min_rank` (exige ese rango o superior),
+ * `gate_max_rank` (bloquea a quien lo supere, para paquetes que solo le tocan a
+ * los rangos bajos) o ambos, y se afina con `gate_rank_source` (current por
+ * defecto: el rango del periodo vigente).
  *
- * Falla cerrado: sin sesión, sin netme_profile_id, sin periodo vigente, error de
- * RPC o perfil sin rango, se bloquea la compra.
+ * Falla cerrado: sin sesión, sin netme_profile_id, sin periodo vigente o error
+ * de RPC, se bloquea la compra. Con `gate_max_rank` eso es conservador en la
+ * dirección incómoda (deja fuera a quien sí podía comprar), pero preferimos
+ * eso a dejar pasar a un rango que no debía.
  */
 export default function RankGate({ product, countryCode, children }: Props) {
   const router = useRouter()
@@ -87,9 +95,11 @@ export default function RankGate({ product, countryCode, children }: Props) {
   const [status, setStatus] = useState<GateStatus>("loading")
   const [requiredRankName, setRequiredRankName] = useState<string | null>(null)
   const [currentRankName, setCurrentRankName] = useState<string | null>(null)
+  // Por cuál de los dos límites se bloqueó, para redactar el mensaje.
+  const [blockedBy, setBlockedBy] = useState<"min" | "max">("min")
 
-  const { minRank, rankSource } = getProductGateConfig(product)
-  const isGated = !!minRank
+  const { minRank, maxRank, rankSource } = getProductGateConfig(product)
+  const isGated = !!minRank || !!maxRank
 
   useEffect(() => {
     if (!isGated) {
@@ -136,10 +146,11 @@ export default function RankGate({ product, countryCode, children }: Props) {
         }
 
         const ranks = (ranksResult.data || []) as NetmeRank[]
-        const minLevel = resolveMinLevel(minRank, ranks)
+        const minLevel = resolveRankLevel(minRank, ranks, "gate_min_rank")
+        const maxLevel = resolveRankLevel(maxRank, ranks, "gate_max_rank")
 
-        // Un mínimo que no se resuelve deja el bloqueo apagado.
-        if (minLevel <= 0) {
+        // Ningún límite que se resuelva deja el bloqueo apagado.
+        if (minLevel <= 0 && maxLevel <= 0) {
           setStatus("allowed")
           return
         }
@@ -152,12 +163,36 @@ export default function RankGate({ product, countryCode, children }: Props) {
           )
         }
 
+        // Un rango entre mínimo y máximo imposible tampoco lo cumple nadie.
+        if (minLevel > 0 && maxLevel > 0 && minLevel > maxLevel) {
+          console.warn(
+            `[rank-gate] gate_min_rank (nivel ${minLevel}) es mayor que gate_max_rank (nivel ${maxLevel}). Nadie podrá comprar este producto.`
+          )
+        }
+
         const rankName = (summaryResult.data as any)[RANK_FIELD_BY_SOURCE[rankSource]]
         const level = levelOfRankName(rankName, ranks)
 
+        const nameOfLevel = (lvl: number, fallback: string | null) =>
+          ranks.find((r) => r.level === lvl)?.name ?? fallback
+
         setCurrentRankName(rankName ?? null)
-        setRequiredRankName(ranks.find((r) => r.level === minLevel)?.name ?? minRank)
-        setStatus(level >= minLevel ? "allowed" : "blocked")
+
+        if (maxLevel > 0 && level > maxLevel) {
+          setBlockedBy("max")
+          setRequiredRankName(nameOfLevel(maxLevel, maxRank))
+          setStatus("blocked")
+          return
+        }
+
+        if (minLevel > 0 && level < minLevel) {
+          setBlockedBy("min")
+          setRequiredRankName(nameOfLevel(minLevel, minRank))
+          setStatus("blocked")
+          return
+        }
+
+        setStatus("allowed")
       } catch (err) {
         console.error("Error checking rank gate:", err)
         if (active) {
@@ -171,7 +206,7 @@ export default function RankGate({ product, countryCode, children }: Props) {
     return () => {
       active = false
     }
-  }, [isGated, minRank, rankSource, product.id])
+  }, [isGated, minRank, maxRank, rankSource, product.id])
 
   if (!isGated) {
     return <>{children}</>
@@ -211,28 +246,56 @@ export default function RankGate({ product, countryCode, children }: Props) {
   }
 
   if (status === "blocked") {
+    const rankSuffix =
+      currentRankName && currentRankName !== "Sin rango"
+        ? ` Tu rango actual es ${currentRankName}.`
+        : " Todavía no tienes rango asignado."
+
+    // El bloqueo por rango alto no es una carencia del socio, es que ya creció:
+    // el mensaje lo celebra y lo manda a los paquetes que sí le tocan.
+    const isMax = blockedBy === "max"
+
     return (
       <div className="w-full relative overflow-hidden rounded-3xl bg-[#0B0F19] px-6 py-16 shadow-2xl sm:px-12 my-8 border border-white/5">
         <div className="absolute bottom-0 left-1/2 -translate-x-1/2 translate-y-1/2 w-[80%] h-48 bg-purple-600/20 blur-[80px] rounded-full pointer-events-none" />
         <div className="relative z-10 text-center flex flex-col items-center">
           <h2 className="text-3xl font-bold tracking-tight text-white sm:text-4xl mb-4">
-            Paquete Exclusivo por Rango
+            {isMax ? "Ya superaste este paquete" : "Paquete Exclusivo por Rango"}
           </h2>
           <p className="mx-auto max-w-2xl text-lg text-gray-400 mb-8">
-            {requiredRankName
-              ? `Este paquete es exclusivo para el rango ${requiredRankName} o superior.`
-              : "Este paquete es exclusivo para rangos superiores."}
-            {currentRankName && currentRankName !== "Sin rango"
-              ? ` Tu rango actual es ${currentRankName}.`
-              : " Todavía no tienes rango asignado."}
+            {isMax
+              ? (requiredRankName
+                  ? `Este paquete es solo para el rango ${requiredRankName} o inferior.`
+                  : "Este paquete es solo para los primeros rangos.") +
+                rankSuffix +
+                " Revisa los paquetes que corresponden a tu nivel."
+              : (requiredRankName
+                  ? `Este paquete es exclusivo para el rango ${requiredRankName} o superior.`
+                  : "Este paquete es exclusivo para rangos superiores.") + rankSuffix}
           </p>
-          <LocalizedOfficeLink countryCode={countryCode} />
+          {isMax ? (
+            <LocalizedStoreLink countryCode={countryCode} />
+          ) : (
+            <LocalizedOfficeLink countryCode={countryCode} />
+          )}
         </div>
       </div>
     )
   }
 
   return <>{children}</>
+}
+
+/** Atajo al catálogo, para quien ya superó el rango de este paquete. */
+function LocalizedStoreLink({ countryCode }: { countryCode: string }) {
+  return (
+    <a
+      href={`/${countryCode}/store`}
+      className="rounded-md bg-white px-5 py-3 text-sm font-semibold text-gray-900 shadow-sm hover:bg-gray-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+    >
+      Ver otros paquetes
+    </a>
+  )
 }
 
 /** Atajo a la oficina virtual, donde el socio ve su avance de rango. */

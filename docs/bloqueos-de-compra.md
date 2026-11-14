@@ -18,7 +18,8 @@ Ese documento es el que se le pasa a comercial. Lo de abajo es la referencia té
 | `gate_reactivation_only` | boolean | ON en los handles de `DEFAULT_REACTIVATION_ONLY_HANDLES` | Exige sesión iniciada y, si se configura, inactividad |
 | `gate_min_days_inactive` | number | `0` | Días mínimos sin calificar. Solo aplica con `gate_reactivation_only` |
 | `gate_require_ever_qualified` | boolean | `false` | Exige haber calificado alguna vez. Solo aplica con `gate_reactivation_only` |
-| `gate_min_rank` | nombre o nivel | vacío | Rango mínimo. Acepta `Esmeralda` o `3`. Vacío = apagado |
+| `gate_min_rank` | nombre o nivel | vacío | Rango **mínimo**. Acepta `Esmeralda` o `3`. Vacío = apagado |
+| `gate_max_rank` | nombre o nivel | vacío | Rango **máximo**: bloquea a quien lo supere. Vacío = apagado |
 | `gate_rank_source` | `current` / `lifetime` / `monthly` | `current` | Cuál de los tres rangos se evalúa |
 
 Los booleanos aceptan `true`/`false`, `1`/`0`, `si`/`no`, `on`/`off`, como string o
@@ -52,10 +53,15 @@ siendo una llave desconocida: se ignora y avisa.
 | Misma llave escrita dos veces | Gana la correcta, se ignora la otra y avisa |
 | Llave `gate_*` que no existe | Se ignora y avisa |
 | `gate_rank_source` con valor inválido | Cae a `current` y avisa |
-| `gate_rank_source` sin `gate_min_rank` | El gate de rango está apagado; avisa que falta el mínimo |
+| `gate_rank_source` sin `gate_min_rank` ni `gate_max_rank` | El gate de rango está apagado; avisa que falta el límite |
+| `gate_min_rank` mayor que `gate_max_rank` | Nadie cumple; avisa |
 
-El último caso también salió del incidente: `gate_rank_source` por sí sola no enciende
-nada, el bloqueo por rango solo existe cuando hay `gate_min_rank`.
+**`gate_rank_source` NO es un nivel de rango.** Solo elige cuál de los tres rangos del
+perfil se lee. Por sí sola no limita nada: el bloqueo por rango existe únicamente
+cuando hay `gate_min_rank` o `gate_max_rank`.
+
+Esto también salió de un caso real: alguien guardó `gate_rank_source: 1` creyendo que
+significaba "rango 1 = Socio". No hacía nada. Lo que buscaba era `gate_max_rank`.
 
 ## Dónde vive
 
@@ -76,7 +82,8 @@ Ambos gates envuelven las acciones de compra en
 | --- | --- | --- |
 | Paquete Bonus | `WNBONUS` | Solo socios activos |
 | Paquete de Almacén | `WNWAREHOUSE` | Solo socios activos |
-| Paquete Activación 100 | `WNACTIVATION100` | Cualquier socio con sesión iniciada |
+| Paquete Activación 100 | `WNACTIVATION100` | Socios con 36+ días sin calificar |
+| Recompra Socio Básica | — | Solo rango Socio o sin rango (`gate_max_rank`) |
 | Resto del catálogo | — | Sin restricción |
 
 ## Rangos
@@ -106,6 +113,24 @@ Cuántos socios pasan hoy según el mínimo configurado:
 | Diamante | 0 | 0 |
 
 Con `current`, un `gate_min_rank` de Jade o Diamante bloquea a toda la red.
+
+### Mínimo y máximo
+
+Los dos límites conviven y se evalúan contra el mismo `gate_rank_source`:
+
+| Config | Quién compra |
+| --- | --- |
+| `gate_min_rank: Esmeralda` | Esmeralda y arriba |
+| `gate_max_rank: Socio` | Socio y "Sin rango"; bloquea de Zafiro para arriba |
+| ambos | Solo los que caen dentro del rango |
+
+El máximo existe para los paquetes de entrada, que dejan de tener sentido cuando el
+socio ya creció. Reparto con `gate_max_rank: Socio` sobre el periodo vigente:
+3,146 socios pueden comprar, 37 quedan fuera (19 Zafiro, 16 Esmeralda, 2 Rubí).
+
+**Con `gate_max_rank` el fail-closed incomoda.** Si la RPC truena, el gate bloquea, y
+ahí lo que deja fuera es justo a quien sí podía comprar. Se mantiene así por
+consistencia con los otros gates y porque dejar pasar a un rango que no debía es peor.
 
 ## Dos detalles de la lógica
 

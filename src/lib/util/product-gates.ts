@@ -28,6 +28,7 @@ export const GATE_METADATA_KEYS = [
   "gate_min_days_inactive",
   "gate_require_ever_qualified",
   "gate_min_rank",
+  "gate_max_rank",
   "gate_rank_source",
 ] as const
 
@@ -55,6 +56,11 @@ export type ProductGateConfig = {
    * porque aquí no podemos consultar Supabase. null = gate apagado.
    */
   minRank: string | null
+  /**
+   * Rango máximo, mismo formato que minRank. Bloquea a quien lo supere, para
+   * paquetes que solo le tocan a los rangos bajos. null = gate apagado.
+   */
+  maxRank: string | null
   /** Cuál rango se evalúa. Por defecto el del periodo vigente. */
   rankSource: RankSource
 }
@@ -198,9 +204,10 @@ function toRankSource(raw: unknown, productLabel: string): RankSource {
   }
 
   console.warn(
-    `[product-gates] gate_rank_source inválido en "${productLabel}": "${raw}". Valores válidos: ${RANK_SOURCES.join(
-      ", "
-    )}. Se usa "current".`
+    `[product-gates] gate_rank_source inválido en "${productLabel}": "${raw}". ` +
+      `gate_rank_source NO es un nivel de rango: solo elige cuál rango se lee (${RANK_SOURCES.join(
+        ", "
+      )}). Para limitar por rango usa gate_min_rank o gate_max_rank. Se usa "current".`
   )
 
   return "current"
@@ -223,12 +230,13 @@ export function getProductGateConfig(
   )
 
   const minRank = toRankLabel(metadata.gate_min_rank)
+  const maxRank = toRankLabel(metadata.gate_max_rank)
 
-  // gate_rank_source sin gate_min_rank no enciende nada: el gate de rango solo
-  // existe cuando hay un mínimo configurado.
-  if (!minRank && metadata.gate_rank_source !== undefined) {
+  // gate_rank_source sin un mínimo o un máximo no enciende nada: el gate de
+  // rango solo existe cuando hay un límite configurado.
+  if (!minRank && !maxRank && metadata.gate_rank_source !== undefined) {
     console.warn(
-      `[product-gates] "${productLabel}" trae gate_rank_source pero no gate_min_rank: el bloqueo por rango está apagado. Agrega gate_min_rank para encenderlo.`
+      `[product-gates] "${productLabel}" trae gate_rank_source pero ni gate_min_rank ni gate_max_rank: el bloqueo por rango está apagado. gate_rank_source solo elige cuál rango se lee, no limita nada por sí sola.`
     )
   }
 
@@ -244,6 +252,7 @@ export function getProductGateConfig(
     minDaysInactive: Math.max(0, toNumber(metadata.gate_min_days_inactive, 0)),
     requireEverQualified: toBoolean(metadata.gate_require_ever_qualified, false),
     minRank,
+    maxRank,
     rankSource: toRankSource(metadata.gate_rank_source, productLabel),
   }
 }
