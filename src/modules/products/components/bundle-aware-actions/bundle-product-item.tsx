@@ -4,8 +4,27 @@ import { useState, useEffect, useMemo } from "react"
 import { fetchProduct } from "@lib/data/products"
 import { HttpTypes } from "@medusajs/types"
 import Thumbnail from "@modules/products/components/thumbnail"
+import { convertToLocale } from "@lib/util/money"
 
 export type BundleModel = "category" | "product"
+
+/** Selección de una variante; surcharge = sobrecosto unitario (solo informativo: el backend lo recalcula). */
+export type BundleVariantSelection = { variantId: string; quantity: number; surcharge: number }
+
+/**
+ * Sobrecosto unitario configurado en el item del bundle: "surcharge_<SKU>_<moneda>": monto.
+ * Solo para mostrar; el precio real lo calcula el backend (netme-bundle).
+ */
+export const surchargeFor = (
+  childConfig: Record<string, unknown> | undefined,
+  sku: string | null | undefined,
+  currencyCode: string
+): number => {
+  if (!childConfig || !sku || !currencyCode) return 0
+  const raw = childConfig[`surcharge_${sku}_${currencyCode.toLowerCase()}`]
+  const amount = typeof raw === "number" ? raw : Number(raw)
+  return Number.isFinite(amount) && amount > 0 ? amount : 0
+}
 
 type ProductConstraints = {
   min_quantity: number
@@ -25,11 +44,14 @@ type BundleProductItemProps = {
   totalSelectedQuantity: number
   onSelectionChange: (
     productId: string,
-    selections: Array<{ variantId: string; quantity: number }>,
+    selections: BundleVariantSelection[],
     categoryHandle: string | null
   ) => void
   regionId: string
   countryCode: string
+  /** Item del bundle tal cual (child_products.data[i]), incluye llaves surcharge_* */
+  childConfig?: Record<string, unknown>
+  currencyCode: string
 }
 
 const BundleProductItem: React.FC<BundleProductItemProps> = ({
@@ -43,6 +65,8 @@ const BundleProductItem: React.FC<BundleProductItemProps> = ({
   onSelectionChange,
   regionId,
   countryCode,
+  childConfig,
+  currencyCode,
 }) => {
   const [product, setProduct] = useState<HttpTypes.StoreProduct | null>(null)
   const [loading, setLoading] = useState(true)
@@ -85,7 +109,13 @@ const BundleProductItem: React.FC<BundleProductItemProps> = ({
     const initial: Record<string, number> = { [variants[0].id]: defaultQty }
     setVariantQuantities(initial)
 
-    const selections = [{ variantId: variants[0].id, quantity: defaultQty }]
+    const selections = [
+      {
+        variantId: variants[0].id,
+        quantity: defaultQty,
+        surcharge: surchargeFor(childConfig, variants[0].sku, currencyCode),
+      },
+    ]
     onSelectionChange(productId, selections, null)
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [product])
@@ -94,8 +124,13 @@ const BundleProductItem: React.FC<BundleProductItemProps> = ({
     if (!product?.variants) return []
     return product.variants
       .filter((v) => (v.calculated_price?.calculated_amount ?? 0) > 0)
-      .map((v) => ({ id: v.id, label: v.title ?? "Variante", sku: v.sku }))
-  }, [product])
+      .map((v) => ({
+        id: v.id,
+        label: v.title ?? "Variante",
+        sku: v.sku,
+        surcharge: surchargeFor(childConfig, v.sku, currencyCode),
+      }))
+  }, [product, childConfig, currencyCode])
 
   // Total selected for THIS product (all variants combined)
   const productTotal = useMemo(
@@ -133,7 +168,11 @@ const BundleProductItem: React.FC<BundleProductItemProps> = ({
 
     const selections = Object.entries(updated)
       .filter(([, q]) => q > 0)
-      .map(([vid, q]) => ({ variantId: vid, quantity: q }))
+      .map(([vid, q]) => ({
+        variantId: vid,
+        quantity: q,
+        surcharge: variantOptions.find((o) => o.id === vid)?.surcharge ?? 0,
+      }))
 
     onSelectionChange(productId, selections, categoryHandle)
   }
@@ -215,6 +254,11 @@ const BundleProductItem: React.FC<BundleProductItemProps> = ({
                   <span className="text-sm text-grey-90">{v.label}</span>
                   {v.sku && (
                     <p className="text-[10px] text-grey-40 mt-0.5">SKU: {v.sku}</p>
+                  )}
+                  {v.surcharge > 0 && (
+                    <p className="text-[10px] text-brand-magenta mt-0.5" data-testid="bundle-variant-surcharge">
+                      +{convertToLocale({ amount: v.surcharge, currency_code: currencyCode })} c/u
+                    </p>
                   )}
                 </div>
                 <div className="flex items-center gap-2 ml-3 flex-shrink-0">

@@ -8,7 +8,7 @@ import LineItemPrice from "@modules/common/components/line-item-price"
 import LineItemUnitPrice from "@modules/common/components/line-item-unit-price"
 import LocalizedClientLink from "@modules/common/components/localized-client-link"
 import Thumbnail from "@modules/products/components/thumbnail"
-import { deleteLineItem } from "@lib/data/cart"
+import { deleteBundleLineItem } from "@lib/data/cart"
 
 type BundleCartItemProps = {
   parentItem: HttpTypes.StoreCartLineItem
@@ -36,13 +36,8 @@ const BundleCartItem: React.FC<BundleCartItemProps> = ({
     
     setIsRemoving(true)
     try {
-      // Remove parent item first
-      await deleteLineItem(parentItem.id)
-      
-      // Remove all child items
-      for (const child of childItems) {
-        await deleteLineItem(child.id)
-      }
+      // El backend elimina padre + todos sus hijos en una sola operación
+      await deleteBundleLineItem(parentItem.id)
     } catch (error) {
       console.error('Failed to remove bundle:', error)
     } finally {

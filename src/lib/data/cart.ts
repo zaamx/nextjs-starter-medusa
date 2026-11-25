@@ -241,6 +241,93 @@ export async function addBundleToCart({
   }
 }
 
+/**
+ * Agrega un paquete completo en UNA sola llamada: se manda solo el padre con la
+ * selección en metadata.bundle_children; el backend (netme-bundle) valida contra la
+ * plantilla del paquete, genera bundle_id/bundled_by, calcula precios (sobrecostos
+ * por SKU) y crea padre + hijos juntos.
+ */
+export async function addBundleWithChildren({
+  parentVariantId,
+  children,
+  countryCode,
+  quantity = 1,
+}: {
+  parentVariantId: string
+  children: Array<{ variant_id: string; quantity: number }>
+  countryCode: string
+  quantity?: number
+}) {
+  if (!parentVariantId || !children?.length) {
+    throw new Error("Paquete incompleto")
+  }
+
+  const cart = await getOrSetCart(countryCode)
+  if (!cart) {
+    throw new Error("Error retrieving or creating cart")
+  }
+
+  const headers = {
+    ...(await getAuthHeaders()),
+  }
+
+  await sdk.client
+    .fetch(`/store/carts/${cart.id}/bundle-line-items`, {
+      method: "POST",
+      headers,
+      body: {
+        items: [
+          {
+            variant_id: parentVariantId,
+            quantity,
+            metadata: { bundle_children: children },
+          },
+        ],
+      },
+    })
+    .then(async () => {
+      const cartCacheTag = await getCacheTag("carts")
+      revalidateTag(cartCacheTag)
+
+      const fulfillmentCacheTag = await getCacheTag("fulfillment")
+      revalidateTag(fulfillmentCacheTag)
+    })
+    .catch(medusaError)
+}
+
+/**
+ * Elimina una línea respetando paquetes: si es padre o hijo de un paquete, el
+ * backend elimina el paquete completo (padre + hijos) en una sola operación.
+ */
+export async function deleteBundleLineItem(lineId: string) {
+  if (!lineId) {
+    throw new Error("Missing lineItem ID when deleting line item")
+  }
+
+  const cartId = await getCartId()
+  if (!cartId) {
+    throw new Error("Missing cart ID when deleting line item")
+  }
+
+  const headers = {
+    ...(await getAuthHeaders()),
+  }
+
+  await sdk.client
+    .fetch(`/store/carts/${cartId}/bundle-line-items/${lineId}`, {
+      method: "DELETE",
+      headers,
+    })
+    .then(async () => {
+      const cartCacheTag = await getCacheTag("carts")
+      revalidateTag(cartCacheTag)
+
+      const fulfillmentCacheTag = await getCacheTag("fulfillment")
+      revalidateTag(fulfillmentCacheTag)
+    })
+    .catch(medusaError)
+}
+
 export async function updateLineItem({
   lineId,
   quantity,

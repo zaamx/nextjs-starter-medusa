@@ -3,9 +3,12 @@
 import { useEffect, useState, useCallback, useMemo } from "react"
 import { HttpTypes } from "@medusajs/types"
 import { Button } from "@medusajs/ui"
-import { v4 as uuidv4 } from "uuid"
-import { addBundleToCart, retrieveCart } from "@lib/data/cart"
-import BundleProductItem, { BundleModel } from "@modules/products/components/bundle-aware-actions/bundle-product-item"
+import { addBundleWithChildren } from "@lib/data/cart"
+import { convertToLocale } from "@lib/util/money"
+import BundleProductItem, {
+  BundleModel,
+  BundleVariantSelection,
+} from "@modules/products/components/bundle-aware-actions/bundle-product-item"
 import ProductActions from "@modules/products/components/product-actions"
 import ProductPrice from "@modules/products/components/product-price"
 
@@ -17,7 +20,7 @@ type BundleAwareActionsProps = {
 
 type ProductSelection = {
   productId: string
-  selections: Array<{ variantId: string; quantity: number }>
+  selections: BundleVariantSelection[]
   categoryHandle: string | null
 }
 
@@ -48,6 +51,8 @@ const BundleAwareActions: React.FC<BundleAwareActionsProps> = ({
   const [bundleData, setBundleData] = useState<any>(null)
   const [productSelections, setProductSelections] = useState<Record<string, ProductSelection>>({})
   const [isAdding, setIsAdding] = useState(false)
+  const [addError, setAddError] = useState<string | null>(null)
+  const currencyCode = region.currency_code ?? ""
 
   // ── read bundle state from DOM data-attributes (set by ProductTemplateWrapper) ──
   const checkBundleState = useCallback(() => {
@@ -130,7 +135,7 @@ const BundleAwareActions: React.FC<BundleAwareActionsProps> = ({
   const handleProductSelectionChange = useCallback(
     (
       productId: string,
-      selections: Array<{ variantId: string; quantity: number }>,
+      selections: BundleVariantSelection[],
       categoryHandle: string | null
     ) => {
       setProductSelections((prev) => ({
@@ -144,89 +149,39 @@ const BundleAwareActions: React.FC<BundleAwareActionsProps> = ({
   // ── cart submission ──────────────────────────────────────────────────────
   const bundleVariant = product.variants?.[0]
 
+  // Sobrecosto informativo (el backend calcula el precio real al agregar)
+  const surchargeTotal = useMemo(
+    () =>
+      Object.values(productSelections).reduce(
+        (sum, p) => sum + p.selections.reduce((s, v) => s + v.surcharge * v.quantity, 0),
+        0
+      ),
+    [productSelections]
+  )
+
+  // Una sola llamada: el padre lleva la selección en metadata.bundle_children y el
+  // backend crea padre + hijos juntos (o nada si la selección no cuadra).
   const handleAddBundleToCart = async () => {
-    if (!isValidSelection || !bundleData) return
+    if (!isValidSelection || !bundleData || !bundleVariant?.id) return
     setIsAdding(true)
+    setAddError(null)
 
     try {
-      const bundleId = uuidv4()
-
-      await addBundleToCart({
-        items: [{
-          variant_id: bundleVariant?.id ?? "",
-          quantity: 1,
-          metadata: {
-            bundle_id: bundleId,
-            bundle_type: "parent",
-            bundle_meta: JSON.stringify(bundleMeta),
-          },
-        }],
-        countryCode,
-      })
-
-      const childItems = Object.values(productSelections)
+      const children = Object.values(productSelections)
         .flatMap((p) => p.selections)
         .filter((s) => s.quantity > 0)
+        .map((s) => ({ variant_id: s.variantId, quantity: s.quantity }))
 
-      await Promise.all(
-        childItems.map((s) =>
-          addBundleToCart({
-            items: [{
-              variant_id: s.variantId,
-              quantity: s.quantity,
-              metadata: { bundled_by: bundleId, bundle_type: "child" },
-            }],
-            countryCode,
-          })
-        )
-      )
-
-      await checkAndFixMissingItems(bundleId)
-    } catch (err) {
+      await addBundleWithChildren({
+        parentVariantId: bundleVariant.id,
+        children,
+        countryCode,
+      })
+    } catch (err: any) {
       console.error("Failed to add bundle to cart:", err)
+      setAddError(err?.message ?? "No se pudo agregar el paquete. Intenta de nuevo.")
     } finally {
       setIsAdding(false)
-    }
-  }
-
-  const checkAndFixMissingItems = async (bundleId: string) => {
-    try {
-      await new Promise((r) => setTimeout(r, 1000))
-      const cart = await retrieveCart()
-      if (!cart?.items) return
-
-      const children = cart.items.filter(
-        (i: HttpTypes.StoreCartLineItem) => i.metadata?.bundled_by === bundleId
-      )
-
-      const expected = new Map<string, number>()
-      Object.values(productSelections).forEach((p) =>
-        p.selections.forEach((s) => {
-          if (s.quantity > 0) expected.set(s.variantId, s.quantity)
-        })
-      )
-
-      const actual = new Map<string, number>()
-      children.forEach((c: HttpTypes.StoreCartLineItem) => {
-        if (c.variant_id)
-          actual.set(c.variant_id, (actual.get(c.variant_id) ?? 0) + c.quantity)
-      })
-
-      for (const [variantId, expectedQty] of expected) {
-        const missing = expectedQty - (actual.get(variantId) ?? 0)
-        if (missing > 0) {
-          await addBundleToCart({
-            items: [{
-              variant_id: variantId,
-              quantity: missing,
-              metadata: { bundled_by: bundleId, bundle_type: "child" },
-            }],
-            countryCode,
-          })
-        }
-      }
-    } catch (err) {
-      console.error("Failed to check and fix missing items:", err)
     }
   }
 
@@ -249,6 +204,11 @@ const BundleAwareActions: React.FC<BundleAwareActionsProps> = ({
       {/* Price + description */}
       <div className="border-l-2 border-brand-magenta pl-4">
         <ProductPrice product={product} variant={bundleVariant} />
+        {surchargeTotal > 0 && (
+          <p className="text-xs text-brand-magenta mt-1" data-testid="bundle-surcharge-total">
+            + {convertToLocale({ amount: surchargeTotal, currency_code: currencyCode })} por productos con sobrecosto
+          </p>
+        )}
         <p className="text-xs text-grey-50 mt-1">
           {bundleMeta.bundle_description ??
             (bundleModel === "category"
@@ -345,6 +305,8 @@ const BundleAwareActions: React.FC<BundleAwareActionsProps> = ({
             onSelectionChange={handleProductSelectionChange}
             regionId={region.id}
             countryCode={countryCode}
+            childConfig={child}
+            currencyCode={currencyCode}
           />
         ))}
       </div>
@@ -359,6 +321,12 @@ const BundleAwareActions: React.FC<BundleAwareActionsProps> = ({
       >
         {isValidSelection ? "AGREGAR PAQUETE AL CARRITO" : "COMPLETA LA SELECCIÓN"}
       </Button>
+
+      {addError && (
+        <p className="text-xs text-red-600 border-l border-red-300 pl-3" data-testid="bundle-add-error">
+          {addError}
+        </p>
+      )}
 
       <p className="text-center text-xs text-grey-40 tracking-wide">
         Garantía de satisfacción 30 días · Envío gratis

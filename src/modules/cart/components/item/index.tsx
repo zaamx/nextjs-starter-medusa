@@ -18,9 +18,11 @@ type ItemProps = {
   item: HttpTypes.StoreCartLineItem
   type?: "full" | "preview"
   currencyCode: string
+  /** Hijo de un paquete que ya no está en el carrito: solo se permite quitarlo */
+  isOrphan?: boolean
 }
 
-const Item = ({ item, type = "full", currencyCode }: ItemProps) => {
+const Item = ({ item, type = "full", currencyCode, isOrphan = false }: ItemProps) => {
   const [updating, setUpdating] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -72,11 +74,19 @@ const Item = ({ item, type = "full", currencyCode }: ItemProps) => {
           {item.product_title}
         </Text>
         <LineItemOptions variant={item.variant} data-testid="product-variant" />
+        {isOrphan && (
+          <Text className="text-xs text-red-600" data-testid="product-orphan-warning">
+            Este producto pertenecía a un paquete que ya no está en tu carrito. Quítalo para continuar.
+          </Text>
+        )}
       </Table.Cell>
 
       {type === "full" && (
         <Table.Cell>
           <div className="flex gap-2 items-center w-28">
+            {isOrphan && (
+              <DeleteButton id={item.id} data-testid="product-delete-button" />
+            )}
             {!isBundleChild && (
               <>
                 <DeleteButton id={item.id} data-testid="product-delete-button" />

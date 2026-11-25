@@ -30,6 +30,10 @@ const ItemsTemplate = ({ cart }: ItemsTemplateProps) => {
   const parents = items.filter(isBundleParent);
   const children = items.filter(isBundleChild);
   const regulars = items.filter(item => !isBundleParent(item) && !isBundleChild(item));
+  // Hijos cuyo paquete ya no está en el carrito: se muestran para que el cliente los quite
+  // (el backend bloquea el checkout mientras existan).
+  const parentBundleIds = new Set(parents.map((p) => p.metadata?.bundle_id));
+  const orphans = children.filter((c) => !parentBundleIds.has(c.metadata?.bundled_by));
 
   return (
     <div>
@@ -66,6 +70,9 @@ const ItemsTemplate = ({ cart }: ItemsTemplateProps) => {
               })}
               {regulars.map(item => (
                 <Item key={item.id} item={item} currencyCode={cart?.currency_code} />
+              ))}
+              {orphans.map(item => (
+                <Item key={item.id} item={item} currencyCode={cart?.currency_code ?? ""} isOrphan />
               ))}
             </>
           ) : (
