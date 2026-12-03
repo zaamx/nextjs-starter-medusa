@@ -4,6 +4,7 @@ import { sdk } from "@lib/config"
 import { sortProducts } from "@lib/util/sort-products"
 import { HttpTypes } from "@medusajs/types"
 import { SortOptions } from "@modules/store/components/refinement-list/sort-products"
+import { isProductHiddenFromFront, withMetadataField } from "@lib/util/product-visibility"
 import { getAuthHeaders, getCacheOptions } from "./cookies"
 import { getRegion, retrieveRegion } from "./regions"
 
@@ -65,6 +66,10 @@ export const listProducts = async ({
           fields:
             "*variants.calculated_price,+variants.inventory_quantity,+metadata,+tags",
           ...queryParams,
+          // Siempre pedimos la metadata para poder respetar show_in_front.
+          ...(queryParams?.fields
+            ? { fields: withMetadataField(queryParams.fields) }
+            : {}),
         },
         headers,
         next,
@@ -72,8 +77,10 @@ export const listProducts = async ({
       }
     )
     .then(({ products, count }) => {
-      const filteredProducts = products.filter((product) =>
-        product.variants?.some((variant) => variant.calculated_price)
+      const filteredProducts = products.filter(
+        (product) =>
+          !isProductHiddenFromFront(product) &&
+          product.variants?.some((variant) => variant.calculated_price)
       )
 
       const nextPage = count > offset + limit ? pageParam + 1 : null
@@ -140,6 +147,36 @@ export const listProductsWithSort = async ({
     nextPage,
     queryParams,
   }
+}
+
+/**
+ * true si la variante pertenece a un producto que se puede vender en el
+ * storefront (no trae show_in_front = false). Lo usan las acciones del carrito
+ * para que un producto oculto no se pueda comprar ni llamando la acción directo.
+ */
+export const isVariantPurchasable = async (variantId: string): Promise<boolean> => {
+  const headers = {
+    ...(await getAuthHeaders()),
+  }
+
+  const { products } = await sdk.client.fetch<{
+    products: HttpTypes.StoreProduct[]
+  }>(`/store/products`, {
+    method: "GET",
+    query: {
+      variants: { id: variantId },
+      fields: "id,handle,metadata",
+      limit: 1,
+    },
+    headers,
+    cache: "no-store",
+  })
+
+  const product = products?.[0]
+
+  // Si la Store API no la devuelve, el producto no está publicado en este canal:
+  // dejamos que el backend responda su propio error al crear la línea.
+  return !product || !isProductHiddenFromFront(product)
 }
 
 /**

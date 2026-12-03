@@ -14,6 +14,7 @@ import {
   removeCartId,
   setCartId,
 } from "./cookies"
+import { isVariantPurchasable } from "./products"
 import { getRegion } from "./regions"
 
 /**
@@ -160,6 +161,10 @@ export async function addToCart({
     throw new Error("Missing variant ID when adding to cart")
   }
 
+  if (!(await isVariantPurchasable(variantId))) {
+    throw new Error("Este producto no está disponible para compra")
+  }
+
   const cart = await getOrSetCart(countryCode)
 
   if (!cart) {
@@ -260,6 +265,10 @@ export async function addBundleWithChildren({
 }) {
   if (!parentVariantId || !children?.length) {
     throw new Error("Paquete incompleto")
+  }
+
+  if (!(await isVariantPurchasable(parentVariantId))) {
+    throw new Error("Este producto no está disponible para compra")
   }
 
   const cart = await getOrSetCart(countryCode)
